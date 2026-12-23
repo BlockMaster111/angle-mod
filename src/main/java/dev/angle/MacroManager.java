@@ -26,7 +26,9 @@ import java.util.stream.Stream;
 
 /** Aufnehmen, Speichern und Abspielen von Eingaben. */
 public final class MacroManager {
-    public static final int LENGTH_TICKS = 140;      // 7 Sekunden
+    public static final int MIN_SECONDS = 1, MAX_SECONDS = 60;
+    /** Laenge neuer Aufnahmen in Sekunden (in der GUI einstellbar). */
+    public static int seconds = 7;
     private static final int PLAY_DELAY_TICKS = 10;  // 0,5 s Vorlauf nach Schliessen der GUI
 
     public static KeyMapping recordKey;
@@ -36,6 +38,7 @@ public final class MacroManager {
 
     private static final Gson GSON = new Gson();
 
+    private static int recordTicks;
     private static Macro recording;
     private static Macro playing;
     private static int index, delay;
@@ -49,6 +52,41 @@ public final class MacroManager {
             new KeyMapping("key.angle.record", InputConstants.KEY_F6, category));
         menuKey = KeyMappingHelper.registerKeyMapping(
             new KeyMapping("key.angle.menu", InputConstants.KEY_F8, category));
+        loadSettings();
+    }
+
+    // ---- Einstellungen speichern ----
+
+    private static class Settings {
+        int seconds = 7;
+        boolean absoluteLook;
+    }
+
+    private static Path settingsFile() {
+        return FabricLoader.getInstance().getGameDir().resolve("angle-recordings").resolve("settings.json");
+    }
+
+    private static void loadSettings() {
+        if (!Files.exists(settingsFile())) return;
+        try {
+            Settings s = GSON.fromJson(Files.readString(settingsFile(), StandardCharsets.UTF_8), Settings.class);
+            if (s == null) return;
+            seconds = Mth.clamp(s.seconds, MIN_SECONDS, MAX_SECONDS);
+            absoluteLook = s.absoluteLook;
+        } catch (IOException | RuntimeException ignored) {
+            // kaputte Datei: Standardwerte behalten
+        }
+    }
+
+    public static void saveSettings() {
+        Settings s = new Settings();
+        s.seconds = seconds;
+        s.absoluteLook = absoluteLook;
+        try {
+            Files.createDirectories(settingsFile().getParent());
+            Files.writeString(settingsFile(), GSON.toJson(s), StandardCharsets.UTF_8);
+        } catch (IOException ignored) {
+        }
     }
 
     /** Alle Tasten, die aufgenommen werden. Reihenfolge nicht aendern (steckt in den gespeicherten Dateien)! */
@@ -93,6 +131,7 @@ public final class MacroManager {
             } else {
                 AngleClient.stopRotation();
                 recording = new Macro();
+                recordTicks = seconds * 20;
                 recording.created = System.currentTimeMillis();
                 recording.name = "Aufnahme " + LocalDateTime.now().format(DateTimeFormatter.ofPattern("dd.MM. HH:mm:ss"));
             }
@@ -107,10 +146,10 @@ public final class MacroManager {
         // Slot erst am Tick-Ende lesen: Zahlentasten werden erst waehrend des Ticks verarbeitet
         recording.frames.get(recording.frames.size() - 1).slot = mc.player.getInventory().getSelectedSlot();
         int n = recording.frames.size();
-        if (n >= LENGTH_TICKS) {
+        if (n >= recordTicks) {
             finishRecording(mc);
         } else if (n % 2 == 0) {
-            overlay(mc, String.format("● Aufnahme %.1f / 7.0 s", n / 20.0));
+            overlay(mc, String.format("● Aufnahme %.1f / %.1f s", n / 20.0, recordTicks / 20.0));
         }
     }
 
@@ -146,6 +185,7 @@ public final class MacroManager {
 
     public static void play(Macro m) {
         if (m.frames.isEmpty()) return;
+        stopPlayback(Minecraft.getInstance());
         AngleClient.stopRotation();
         recording = null;
         playing = m;

@@ -1,6 +1,7 @@
 package dev.angle;
 
 import com.mojang.brigadier.arguments.DoubleArgumentType;
+import com.mojang.brigadier.arguments.StringArgumentType;
 import com.mojang.brigadier.builder.LiteralArgumentBuilder;
 import com.mojang.brigadier.arguments.IntegerArgumentType;
 import com.mojang.brigadier.context.CommandContext;
@@ -124,6 +125,28 @@ public class AngleClient implements ClientModInitializer {
                     MacroManager.stopPlayback(Minecraft.getInstance());
                     return 1;
                 }))
+                .then(ClientCommands.literal("play")
+                    // greedyString: Namen duerfen Leerzeichen, Punkte und Doppelpunkte enthalten
+                    .then(ClientCommands.argument("name", StringArgumentType.greedyString())
+                        .suggests((ctx, builder) -> {
+                            String typed = builder.getRemaining().toLowerCase(java.util.Locale.ROOT);
+                            MacroManager.loadAll().stream().map(m -> m.name).distinct()
+                                .filter(n -> n.toLowerCase(java.util.Locale.ROOT).startsWith(typed))
+                                .forEach(builder::suggest);
+                            return builder.buildFuture();
+                        })
+                        .executes(ctx -> {
+                            String name = StringArgumentType.getString(ctx, "name").trim();
+                            // neueste zuerst: bei doppelten Namen gewinnt die neueste Aufnahme
+                            Macro found = MacroManager.loadAll().stream()
+                                .filter(m -> m.name.equalsIgnoreCase(name)).findFirst().orElse(null);
+                            if (found == null) {
+                                ctx.getSource().sendFeedback(Component.literal("Keine Aufnahme namens \"" + name + "\" gefunden."));
+                                return 0;
+                            }
+                            MacroManager.play(found);
+                            return 1;
+                        })))
                 .then(ClientCommands.literal("macro").executes(ctx -> {
                     // einen Moment warten, sonst schliesst der Chat die GUI sofort wieder
                     scheduled.add(new Scheduled(System.nanoTime() + 100_000_000L,
