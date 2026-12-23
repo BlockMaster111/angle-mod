@@ -6,6 +6,7 @@
   "description": "Client-Command /angle <pitch> <yaw> und /angle block|lever <x> <y> <z>: dreht die Kamera menschlich zum Zielwinkel bzw. in die Hitbox eines Blocks/Hebels.",
   "environment": "client",
   "entrypoints": { "client": [ "dev.angle.AngleClient" ] },
+  "mixins": [ "angle.mixins.json" ],
   "depends": {
     "fabricloader": ">=0.19.5",
     "minecraft": ">=26.3- <26.4",

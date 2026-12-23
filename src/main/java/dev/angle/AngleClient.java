@@ -83,8 +83,16 @@ public class AngleClient implements ClientModInitializer {
     private static double durationMs;
     private static double lastPitchNoise, lastYawNoise;
 
+    /** Bricht eine laufende /angle-Drehung und geplante Befehle ab. */
+    static void stopRotation() {
+        active = false;
+        settling = false;
+        scheduled.clear();
+    }
+
     @Override
     public void onInitializeClient() {
+        MacroManager.init();
         ClientCommandRegistrationCallback.EVENT.register((dispatcher, registryAccess) ->
             dispatcher.register(ClientCommands.literal("angle")
                 .then(ClientCommands.literal("record")
@@ -112,9 +120,14 @@ public class AngleClient implements ClientModInitializer {
                 .then(blockTree("block", false))
                 .then(blockTree("lever", true))
                 .then(ClientCommands.literal("stop").executes(ctx -> {
-                    active = false;
-                    settling = false;
-                    scheduled.clear();
+                    stopRotation();
+                    MacroManager.stopPlayback(Minecraft.getInstance());
+                    return 1;
+                }))
+                .then(ClientCommands.literal("macro").executes(ctx -> {
+                    // einen Moment warten, sonst schliesst der Chat die GUI sofort wieder
+                    scheduled.add(new Scheduled(System.nanoTime() + 100_000_000L,
+                        () -> Minecraft.getInstance().gui.setScreen(new MacroScreen())));
                     return 1;
                 }))
                 .then(ClientCommands.argument("pitch", DoubleArgumentType.doubleArg(-90, 90))
@@ -126,6 +139,8 @@ public class AngleClient implements ClientModInitializer {
                             return 1;
                         })))));
 
+        ClientTickEvents.START_CLIENT_TICK.register(MacroManager::startTick);
+        ClientTickEvents.END_CLIENT_TICK.register(MacroManager::endTick);
         ClientTickEvents.END_CLIENT_TICK.register(AngleClient::tick);
         net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientLifecycleEvents.CLIENT_STOPPING
             .register(client -> Recorder.stop());
