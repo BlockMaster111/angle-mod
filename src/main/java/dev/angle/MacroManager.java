@@ -7,6 +7,8 @@ import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.client.KeyMapping;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.Options;
+import net.minecraft.client.gui.screens.ChatScreen;
+import net.minecraft.client.gui.screens.DeathScreen;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.Identifier;
@@ -43,6 +45,8 @@ public final class MacroManager {
     private static Macro playing;
     private static int index, delay;
     private static float yawOffset, pitchOffset;
+    private static boolean skipHeldUse;   // nach einer Pause: gehaltenen Rechtsklick nicht wiederholen
+    private static boolean physicalUse;   // haelt der Spieler selbst die Benutzen-Taste?
 
     private MacroManager() {}
 
@@ -111,9 +115,18 @@ public final class MacroManager {
             return;
         }
         if (mc.gui.screen() != null) {
-            // Ein Menue (Inventar, Kiste, Pause ...) beendet Aufnahme bzw. Wiedergabe
+            physicalUse = false;
+            // Jedes Menue beendet die Aufnahme
             if (recording != null) finishRecording(mc);
-            if (playing != null && delay <= 0) stopPlayback(mc);
+            // Bei offenem Chat laeuft die Wiedergabe weiter (fuer Commands), andere Menues pausieren sie
+            if (playing == null) return;
+            if (mc.gui.screen() instanceof ChatScreen) {
+                replay(mc, p);
+            } else if (mc.gui.screen() instanceof DeathScreen) {
+                stopPlayback(mc);
+            } else if (index > 0) {
+                pause(mc);
+            }
             return;
         }
         if (menuPressed) {
@@ -183,6 +196,16 @@ public final class MacroManager {
 
     // ---- Wiedergabe ----
 
+    /** Haelt die Wiedergabe an (index bleibt stehen) und laesst alle abgespielten Tasten los. */
+    private static void pause(Minecraft mc) {
+        for (KeyMapping k : keys(mc.options)) {
+            setDown(k, false);
+            ((KeyMappingAccessor) k).angle$setClickCount(0);
+        }
+        // Sonst wuerde z. B. eine Kiste nach dem Schliessen sofort wieder geoeffnet
+        skipHeldUse = true;
+    }
+
     public static void play(Macro m) {
         if (m.frames.isEmpty()) return;
         stopPlayback(Minecraft.getInstance());
@@ -191,6 +214,7 @@ public final class MacroManager {
         playing = m;
         index = 0;
         delay = PLAY_DELAY_TICKS;
+        skipHeldUse = false;
     }
 
     private static void replay(Minecraft mc, LocalPlayer p) {
@@ -210,12 +234,29 @@ public final class MacroManager {
         }
         p.setYRot(f.yaw + yawOffset);
         p.setXRot(Mth.clamp(f.pitch + pitchOffset, -90f, 90f));
-        p.getInventory().setSelectedSlot(f.slot);
+        // Slot nur setzen, wenn er sich in der Aufnahme aendert: so bleiben deine eigenen Wechsel erhalten
+        if (index == 0 || f.slot != playing.frames.get(index - 1).slot) {
+            p.getInventory().setSelectedSlot(f.slot);
+        }
+        // Inventar bleibt gesperrt
+        ((KeyMappingAccessor) mc.options.keyInventory).angle$setClickCount(0);
+        boolean chatOpen = mc.gui.screen() != null;
 
         KeyMapping[] keys = keys(mc.options);
         for (int i = 0; i < keys.length; i++) {
-            setDown(keys[i], (f.held & (1 << i)) != 0);
-            ((KeyMappingAccessor) keys[i]).angle$setClickCount(f.clicks[i]);
+            KeyMappingAccessor access = (KeyMappingAccessor) keys[i];
+            boolean down = (f.held & (1 << i)) != 0;
+            int clicks = f.clicks[i];
+            if (keys[i] == mc.options.keyUse) {
+                if (!down || f.clicks[i] > 0) skipHeldUse = false;
+                if (skipHeldUse) down = false;
+                // Rechtsklick: eigene Eingabe zusaetzlich zur Aufnahme zulassen
+                down |= physicalUse;
+                clicks += access.angle$getClickCount();
+            }
+            setDown(keys[i], down);
+            // Bei offenem Chat verarbeitet das Spiel keine Klicks; nicht fuer spaeter ansammeln
+            access.angle$setClickCount(chatOpen ? 0 : clicks);
         }
         if (index % 2 == 0) overlay(mc, "▶ " + playing.name + " (" + Component.keybind("key.angle.record").getString() + " = Stopp)");
         index++;
@@ -224,7 +265,8 @@ public final class MacroManager {
     /** Wird jeden Frame aufgerufen: blendet die Kamera weich zwischen zwei Ticks. */
     public static void onFrame() {
         Minecraft mc = Minecraft.getInstance();
-        if (playing == null || mc.player == null || mc.gui.screen() != null || index < 2) return;
+        if (playing == null || mc.player == null || index < 2) return;
+        if (mc.gui.screen() != null && !(mc.gui.screen() instanceof ChatScreen)) return;
         Macro.Frame a = playing.frames.get(index - 2);
         Macro.Frame b = playing.frames.get(index - 1);
         float t = mc.getDeltaTracker().getGameTimeDeltaPartialTick(true);
@@ -243,10 +285,20 @@ public final class MacroManager {
             ((KeyMappingAccessor) k).angle$setClickCount(0);
         }
         KeyMapping.setAll();   // wirklich gedrueckte Tasten wieder uebernehmen
+        if (physicalUse) setDown(mc.options.keyUse, true);
     }
 
-    public static boolean isPlaying() {
-        return playing != null;
+    /** true, sobald die Wiedergabe laeuft (nach dem kurzen Vorlauf): dann ist die Maus gesperrt. */
+    public static boolean blocksLook() {
+        return playing != null && index > 0;
+    }
+
+    /** Wird nur bei echten Tasten-/Mauseingaben aufgerufen (siehe KeyMappingMixin). */
+    public static void onPhysicalInput(InputConstants.Key key, boolean down) {
+        Minecraft mc = Minecraft.getInstance();
+        if (mc.options != null && KeyMappingHelper.getBoundKeyOf(mc.options.keyUse).equals(key)) {
+            physicalUse = down;
+        }
     }
 
     /** Setzt den Zustand, auch wenn Schleichen/Sprinten auf "Umschalten" statt "Halten" steht. */
